@@ -1032,6 +1032,21 @@ function accorderCarburantUrgence(): boolean {
     return false
 }
 
+// Sortie d'une impasse : aucun monde à portée, rien à vendre et trop peu de crédits pour le carburant et le moteur. La
+// station répare alors le moteur et donne du carburant pour un saut.
+function aiderVaisseauBloque(): boolean {
+    for (let i = 0; i < NOMBRE_MONDES; i++) if (peutAtteindreMonde(i)) return false
+    for (let i = 0; i < NOMBRE_MARCHANDISES; i++) if (fret[i] > 0) return false
+    if (marcheNoirDisponible())
+        for (let i = 0; i < NOMBRE_FRETS_RARES; i++) if (fretsRares[i] > 0) return false
+    let moteurCasse = coutSautMax() < 2
+    let prix = Math.max(0, 2 - carburant) * coutChantier(0) + (moteurCasse ? coutChantier(1) : 0)
+    if (credits >= prix) return false
+    if (moteurCasse) degatsModule[ModuleVaisseau.Moteur] = 0
+    carburant = Math.max(carburant, 2)
+    return true
+}
+
 function resoudreMissionAuQuai(): number {
     if (genreMission == GenreMission.Aucun) return 0
     if (jourJeu > echeanceMission) {

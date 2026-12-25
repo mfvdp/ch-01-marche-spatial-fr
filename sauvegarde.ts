@@ -19,6 +19,14 @@ const COMPTEUR_MAX_SAUVEGARDE = 9999999
 const POINTS_MAX_SAUVEGARDE = 999999999
 const SEQUENCE_MAX_SAUVEGARDE = 2000000000
 const GRAINE_MAX_SAUVEGARDE = 32748
+// La console arrête le jeu quand la mémoire des sauvegardes doit être rangée trop souvent (plus d'une fois toutes les
+// dix secondes environ). On écrit donc au plus trois sauvegardes automatiques de suite, puis une toutes les
+// ECART_SAUVEGARDES_MS. La plus récente attend dans sauvegardeEnAttente.
+const ECART_SAUVEGARDES_MS = 4000
+let prochaineSauvegardeA = 0 - 2 * ECART_SAUVEGARDES_MS
+let sauvegardeEnAttente: number[] = null
+// Y a-t-il une sauvegarde manuelle valable ? -1 = pas encore vérifié.
+let etatSauvegardeManuelle = -1
 
 function longueurSommeControleSauvegarde(valeurs: number[], longueur: number): number {
     let resultat = 19
@@ -135,8 +143,19 @@ function joindreListesSauvegarde(valeurs: number[]): void {
     for (let i = 0; i < NOMBRE_MARCHANDISES; i++) valeurs.push(stockMarche[i])
 }
 
+// Limites de la sauvegarde, pour que même une très longue partie puisse encore être chargée.
+function limiterNombresSauvegarde(): void {
+    jourJeu = Math.min(COMPTEUR_MAX_SAUVEGARDE, jourJeu)
+    credits = Math.min(COMPTEUR_MAX_SAUVEGARDE, credits)
+    gainCommerce = Math.min(POINTS_MAX_SAUVEGARDE, gainCommerce)
+    totalVictoires = Math.min(COMPTEUR_MAX_SAUVEGARDE, totalVictoires)
+    missionsAccomplies = Math.min(COMPTEUR_MAX_SAUVEGARDE, missionsAccomplies)
+    missionsEchouees = Math.min(COMPTEUR_MAX_SAUVEGARDE, missionsEchouees)
+}
+
 function empaqueterSauvegarde(): number[] {
     assurerEtatV3()
+    limiterNombresSauvegarde()
     let valeurs: number[] = []
     valeurs.push(SAUVEGARDE_SIGNATURE)
     valeurs.push(SAUVEGARDE_VERSION)
@@ -354,20 +373,42 @@ function sauvegardeValideRecente(a: number[], b: number[]): number[] {
 }
 
 function enregistrerSauvegarde(): void {
-    sequenceSauvegarde++
-    let valeurs = empaqueterSauvegarde()
-    if (sequenceSauvegarde % 2 == 0) settings.writeNumberArray(SAUVEGARDE_CLE_A, valeurs)
-    else settings.writeNumberArray(SAUVEGARDE_CLE_B, valeurs)
+    // Une sauvegarde plus récente remplace celle qui attend et garde son numéro. Les deux emplacements servent donc
+    // toujours à tour de rôle.
+    if (!sauvegardeEnAttente) sequenceSauvegarde++
+    sauvegardeEnAttente = empaqueterSauvegarde()
     aSauvegarde = true
+    actualiserSauvegarde()
 }
 
+// Appelée à chaque pas du jeu : écrit la sauvegarde en attente dès que la suivante est permise.
+function actualiserSauvegarde(): void {
+    if (sauvegardeEnAttente && control.millis() >= prochaineSauvegardeA) ecrireSauvegardeEnAttente()
+}
+
+function ecrireSauvegardeEnAttente(): void {
+    if (!sauvegardeEnAttente) return
+    settings.writeNumberArray(sauvegardeEnAttente[2] % 2 == 0 ? SAUVEGARDE_CLE_A : SAUVEGARDE_CLE_B, sauvegardeEnAttente)
+    sauvegardeEnAttente = null
+    noterHeureSauvegarde()
+}
+
+function noterHeureSauvegarde(): void {
+    prochaineSauvegardeA = Math.max(prochaineSauvegardeA, control.millis() - 2 * ECART_SAUVEGARDES_MS) + ECART_SAUVEGARDES_MS
+}
+
+// Les menus posent la question à chaque image. On retient donc la réponse et la sauvegarde n'est lue qu'une fois.
 function sauvegardeManuelleExiste(): boolean {
-    return estSauvegardeValide(emplacementSauvegarde(SAUVEGARDE_CLE_MANUELLE))
+    if (etatSauvegardeManuelle < 0) etatSauvegardeManuelle = estSauvegardeValide(emplacementSauvegarde(SAUVEGARDE_CLE_MANUELLE)) ? 1 : 0
+    return etatSauvegardeManuelle == 1
 }
 
 function enregistrerSauvegardeManuelle(): void {
+    ecrireSauvegardeEnAttente()
     sequenceSauvegarde++
     settings.writeNumberArray(SAUVEGARDE_CLE_MANUELLE, empaqueterSauvegarde())
+    noterHeureSauvegarde()
+    etatSauvegardeManuelle = -1
     aSauvegarde = true
 }
 
@@ -384,6 +425,7 @@ function chargerSauvegardeManuelle(): boolean {
 }
 
 function effacerSauvegardeManuelle(): void {
+    etatSauvegardeManuelle = 0
     if (settings.exists(SAUVEGARDE_CLE_MANUELLE)) settings.remove(SAUVEGARDE_CLE_MANUELLE)
 }
 
@@ -555,13 +597,26 @@ function depaqueterSauvegarde(valeurs: number[]): void {
     effacerRoutePrevue()
 }
 
+// Valeurs d'un vaisseau vide, pour les pages d'état avant la première partie.
+function viderDonneesVaisseau(): void {
+    fret = remplirListeNombres(NOMBRE_MARCHANDISES, 0)
+    coutFret = remplirListeNombres(NOMBRE_MARCHANDISES, 0)
+    ameliorations = remplirListeNombres(NOMBRE_AMELIORATIONS, 0)
+    stockMarche = remplirListeNombres(NOMBRE_MARCHANDISES, 0)
+    assurerEtatV3()
+    carburant = carburantMax()
+    coque = coqueMax()
+}
+
 function chargerJeu(): boolean {
+    ecrireSauvegardeEnAttente()
     let choisi =
         sauvegardeValideRecente(
         emplacementSauvegarde(SAUVEGARDE_CLE_A), emplacementSauvegarde(SAUVEGARDE_CLE_B))
     if (!choisi) {
         aSauvegarde = false
         sauvegardeEtaitCorrompue = settings.exists(SAUVEGARDE_CLE_A) || settings.exists(SAUVEGARDE_CLE_B)
+        viderDonneesVaisseau()
         return false
     }
     let migration = choisi[1] != SAUVEGARDE_VERSION
@@ -573,6 +628,7 @@ function chargerJeu(): boolean {
 }
 
 function effacerSauvegarde(): void {
+    sauvegardeEnAttente = null
     if (settings.exists(SAUVEGARDE_CLE_A)) settings.remove(SAUVEGARDE_CLE_A)
     if (settings.exists(SAUVEGARDE_CLE_B)) settings.remove(SAUVEGARDE_CLE_B)
     effacerSauvegardeManuelle()

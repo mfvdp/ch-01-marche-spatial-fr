@@ -820,6 +820,10 @@ function effacerMission(): void {
 }
 
 function reglerScene(suivant: Scene): void {
+    if (suivant == Scene.Hangar && aiderVaisseauBloque()) {
+        afficherAvis(Textes.t(508), Textes.t(605), "", Scene.Hangar)
+        return
+    }
     sceneActive = suivant
     indiceMenu = 0
     sommetListe = 0

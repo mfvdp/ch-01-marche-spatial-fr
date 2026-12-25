@@ -51,6 +51,7 @@ game.onUpdate(function () {
     actualiserAmbianceSonore()
     actualiserRepetitionMenu()
     actualiserDiagnosticAffichage()
+    actualiserSauvegarde()
 })
 
 controller.up.onEvent(ControllerButtonEvent.Pressed, function () {

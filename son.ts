@@ -28,25 +28,78 @@ let sceneAmbianceSonore = -1
 let phaseAmbianceSonore = -1
 let mondeAmbianceSonore = -1
 let sonAmbianceSuivantMs = 0
-let generationSon = 0
 let cranSon = CRAN_SON_DEFAUT
 let densiteEffet = DENSITE_EFFET_DEFAUT
-let motifsJeuActifs = 0
 let sonConfirmationSuivantMs = 0
 let sonRuptureBouclierSuivantMs = 0
 let sonAlarmeSuivantMs = 0
 
-// Arrête tous les sons du mélangeur en cours : c'est l'appel natif qui se trouve dans music.stopAllSounds(). Le jeu ne
-// démarre jamais d'objets Melody, de morceaux ni de lectures en boucle ; le reste de stopAllSounds n'avait donc rien à
-// arrêter. Le thème de l'intro s'arrête avec generationThemeIntro.
+// Les sons que le mixeur a reçus et qui jouent peut-être encore, avec l'heure (control.millis()) où chacun se termine ;
+// et les heures de fin des motifs en cours.
+const sonsEnCours: Buffer[] = []
+const finsSonsEnCours: number[] = []
+const finsMotifs: number[] = []
+let dernierNettoyageFrein = 0
+
+// Arrête tout le mixeur. Seul le frein d'urgence dans envoyerSonAuMixeur peut le faire (et rendreSonsMuets dans le
+// simulateur) : juste après, le mixeur n'a rien à jouer et donne un bloc vide à la sortie du son. Celle-ci peut alors
+// rester bloquée jusqu'au prochain redémarrage, chaque nouveau son reste en mémoire, et quand elle est pleine,
+// le jeu plante.
 //% shim=music::stopPlaying
 function arretMelangeur(): void { }
 
+// Bilan de la mémoire de la console : nombre de nettoyages (octet 0), taille (octet 8) et octets libres (octet 12).
+// Dans le simulateur, il n'y a pas de bilan (null).
+//% shim=pxt::getGCStats
+function bilanMemoire(): Buffer { return null }
+
+// Donne un son au mixeur ; il commence après « attente » millisecondes. Le mixeur lit le son pendant qu'il joue, et
+// rendreSonsMuets() écrit dedans ; chaque son a donc besoin de son propre tampon neuf. Frein d'urgence : quand moins
+// de 1/8 de la mémoire est libre, tous les anciens sons sont jetés (au plus une fois par nettoyage de la mémoire).
+function envoyerSonAuMixeur(attente: number, son: Buffer): void {
+    let instant = control.millis()
+    for (let i = sonsEnCours.length - 1; i >= 0; i--) {
+        if (finsSonsEnCours[i] <= instant) {
+            sonsEnCours.removeAt(i)
+            finsSonsEnCours.removeAt(i)
+        }
+    }
+    let bilan = bilanMemoire()
+    if (bilan && bilan.getNumber(NumberFormat.UInt32LE, 12) * 8 <
+        bilan.getNumber(NumberFormat.UInt32LE, 8)) {
+        let nettoyage = bilan.getNumber(NumberFormat.UInt32LE, 0)
+        if (nettoyage != dernierNettoyageFrein) {
+            dernierNettoyageFrein = nettoyage
+            arretMelangeur()
+        }
+    }
+    let fin = instant + Math.max(0, attente) + 50
+    for (let decalage = 0; decalage < son.length; decalage += 12)
+        fin += son.getNumber(NumberFormat.UInt16LE, decalage + 4)
+    sonsEnCours.push(son)
+    finsSonsEnCours.push(fin)
+    music.playInstructions(attente, son)
+}
+
+// Rend muets tous les sons en cours et en attente sans arrêter le mixeur : l'onde 0 est le silence, et avec une durée
+// de 1 ms les étapes suivantes sont tout de suite finies. Le simulateur joue une copie du son ; là (pas de bilan de
+// mémoire), on arrête le mixeur.
+function rendreSonsMuets(): void {
+    if (!bilanMemoire()) arretMelangeur()
+    while (sonsEnCours.length > 0) {
+        let son = sonsEnCours.pop()
+        finsSonsEnCours.pop()
+        for (let decalage = 0; decalage < son.length; decalage += 12) {
+            son.setNumber(NumberFormat.UInt8LE, decalage, 0)
+            son.setNumber(NumberFormat.UInt16LE, decalage + 4, 1)
+        }
+    }
+}
+
 function arreterSonsJeu(): void {
-    generationSon++
-    motifsJeuActifs = 0
     generationThemeIntro++
-    arretMelangeur()
+    while (finsMotifs.length > 0) finsMotifs.pop()
+    rendreSonsMuets()
 }
 
 function cranSonPourVolume(volume: number): number {
@@ -119,34 +172,48 @@ function frequenceAudible(frequence: number): number {
     return Math.clamp(700, 2200, frequence)
 }
 
-// Tourne dans un processus d'arrière-plan (fibre) et ne ralentit pas l'animation (exactement ce que faisait
-// music.tonePlayable avec PlaybackMode.InBackground, sans lier les classes Playable).
+// Une seule note d'au moins 70 ms (onde sinus comme avec music.playTone). Elle joue toute seule, le jeu n'attend pas.
 function jouerNoteJeu(frequence: number, duree: number): void {
     if (VOLUMES_CRAN_SON[cranSon] == 0) return
-    let hauteurNote = frequenceAudible(frequence)
-    let longueur = Math.max(70, duree)
-    control.runInParallel(function () { music.playTone(hauteurNote, longueur) })
+    envoyerSonAuMixeur(0, tamponMotifJeu([frequence], Math.max(70, duree), 0))
 }
 
+// Quelques notes l'une après l'autre ; la fréquence 0 est un silence. Au plus limiteMotifsEffet() motifs en même temps.
 function jouerMotifJeu(notes: number[], duree: number, ecart: number): void {
-    if (VOLUMES_CRAN_SON[cranSon] == 0 || motifsJeuActifs >= limiteMotifsEffet()) return
-    let generation = generationSon
-    motifsJeuActifs++
-    control.runInParallel(function () {
-        for (let i = 0; i < notes.length; i++) {
-            if (generation != generationSon) return
-            if (notes[i] > 0) music.playTone(frequenceAudible(notes[i]), Math.max(70, duree))
-            else pause(Math.max(70, duree))
-            if (ecart > 0 && i < notes.length - 1) pause(ecart)
-        }
-        if (generation == generationSon) motifsJeuActifs = Math.max(0, motifsJeuActifs - 1)
-    })
+    let instant = control.millis()
+    for (let i = finsMotifs.length - 1; i >= 0; i--)
+        if (finsMotifs[i] <= instant) finsMotifs.removeAt(i)
+    if (VOLUMES_CRAN_SON[cranSon] == 0 || finsMotifs.length >= limiteMotifsEffet()) return
+    let longueur = Math.max(70, duree)
+    finsMotifs.push(instant + notes.length * (longueur + ecart) - ecart)
+    envoyerSonAuMixeur(0, tamponMotifJeu(notes, longueur, ecart))
+}
+
+// Instructions d'un motif pour le mixeur : une par note et, sauf après la dernière, une instruction muette pour
+// l'écart. Une instruction a 12 octets : onde, 0, fréquence de départ, millisecondes, volume au début, volume à la fin,
+// fréquence de fin.
+function tamponMotifJeu(notes: number[], duree: number, ecart: number): Buffer {
+    let sortie = control.createBuffer(12 * (notes.length * 2 - 1))
+    let volumeNote = (255 * music.volume()) >> 6
+    for (let i = 0; i < notes.length * 2 - 1; i++) {
+        let decalage = i * 12
+        let note = i % 2 == 0 ? notes[i >> 1] : 0
+        let frequence = frequenceAudible(note)
+        let volume = note > 0 ? volumeNote : 0
+        sortie.setNumber(NumberFormat.UInt8LE, decalage, note > 0 ? 3 : 0)
+        sortie.setNumber(NumberFormat.UInt16LE, decalage + 2, frequence)
+        sortie.setNumber(NumberFormat.UInt16LE, decalage + 4, i % 2 == 0 ? duree : Math.max(1, ecart))
+        sortie.setNumber(NumberFormat.UInt16LE, decalage + 6, volume)
+        sortie.setNumber(NumberFormat.UInt16LE, decalage + 8, volume)
+        sortie.setNumber(NumberFormat.UInt16LE, decalage + 10, frequence)
+    }
+    return sortie
 }
 
 function jouerGlissandoJeu(onde: WaveShape, frequenceDepart: number, frequenceFin: number, duree: number,
     effet: SoundExpressionEffect): void {
     if (VOLUMES_CRAN_SON[cranSon] == 0) return
-    music.playInstructions(0,
+    envoyerSonAuMixeur(0,
         tamponGlissandoJeu(onde, frequenceDepart, frequenceFin, duree, effet, music.volume()))
 }
 
@@ -219,7 +286,7 @@ function jouerThemeIntro(tempo: number): void {
                 let hz = music.lookupFrequency(cle)
                 let note = control.createBuffer(13)
                 music.addNote(note, 0, ms, 255, 255, 1, hz, volume, hz)
-                music.playInstructions(positionTemps - instant, note.slice(0, 12))
+                envoyerSonAuMixeur(positionTemps - instant, note.slice(0, 12))
             }
             positionTemps += ms
             let tempsRestant = positionTemps - instant

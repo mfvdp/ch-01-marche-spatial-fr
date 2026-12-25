@@ -1228,7 +1228,7 @@ function dessinerPageOptions(): void {
         if (id >= 8) break
         let y = 17 + rangee * 12
         if (id == curseurEtat) dessinerSelection(y, 10)
-        let active = id != 7 || sauvegardeManuelleExiste()
+        let active = id == 6 ? aSauvegarde : id != 7 || sauvegardeManuelleExiste()
         ecrireTexteJeu(texteDefilant(texteOption(id), 25), 6, y, active ? COULEUR_TEXTE : COULEUR_ATTENUEE)
     }
     ecrireTexteJeu(Textes.t(411), 6, 99, COULEUR_ATTENUEE)
@@ -1330,7 +1330,9 @@ function ajusterQuantiteCommerce(sens: number): void {
     let prixAchatUnite = estMarcheNoir ? prixAchatMarcheNoir(indiceMenu) : prixAchatMarche(indiceMenu)
     let disponible = estMarcheNoir ? 6 : stockMarche[indiceMenu]
     let achatMax = Math.min(disponible, capaciteFret() - unitesFret())
-    achatMax = Math.min(achatMax, Math.idiv(credits, prixAchatUnite))
+    // Jamais moins de 0 : avec une soute abîmée, le vaisseau peut être plus rempli que permis ; on peut
+    // quand même vendre.
+    achatMax = Math.max(0, Math.min(achatMax, Math.idiv(credits, prixAchatUnite)))
     let venteMin = 0 - fret[indiceMenu]
     quantiteTransaction = Math.clamp(venteMin, achatMax, quantiteTransaction + sens)
 }
@@ -1807,6 +1809,7 @@ function traiterA(): void {
             else if (curseurEtat == 3) parcourirModeIntro(1)
             else if (curseurEtat == 4) parcourirCranSon(1)
             else if (curseurEtat == 5) parcourirDensiteEffet(1)
+            else if (curseurEtat == 6 && !aSauvegarde) sonErreur()
             else if (curseurEtat == 6) {
                 enregistrerSauvegardeManuelle()
                 afficherAvis(Textes.t(470), NOMS_MONDES[mondeActuel] + Textes.t(471) + jourJeu,
